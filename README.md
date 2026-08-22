@@ -1,5 +1,12 @@
 # 🚀 CyberDeck Workspace — Remote & Local File Manager
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-Python_3.9+-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.0+-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-v4.0-38B2AC?logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
+[![Platform](https://img.shields.io/badge/Platform-Windows_%7C_macOS_%7C_Linux-indigo.svg)]()
+
 **CyberDeck Workspace** is a local-first desktop application providing a dual-pane file explorer (Local Filesystem ↔ Remote Linux SSH/SFTP), a multi-split interactive SSH terminal workstation, file transfer queueing, side-by-side file diff comparison (In-App & VS Code), and power-user keyboard shortcuts.
 
 ---
