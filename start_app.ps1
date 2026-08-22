@@ -9,15 +9,20 @@ $env:PYTHONPATH = $ScriptDir
 $PythonExe = if (Test-Path "$ScriptDir\backend\.venv\Scripts\python.exe") {
     "$ScriptDir\backend\.venv\Scripts\python.exe"
 } else {
-    "$ScriptDir/backend/.venv/bin/python"
+    "$ScriptDir\backend\.venv\bin\python"
+}
+
+if (-not (Test-Path $PythonExe)) {
+    Write-Host "❌ Python virtual environment not found at: $PythonExe" -ForegroundColor Red
+    Write-Host "   Please build venv using: python -m venv backend\.venv" -ForegroundColor Yellow
+    exit 1
 }
 
 Write-Host "🚀 Starting Python FastAPI backend on http://127.0.0.1:8765..." -ForegroundColor Yellow
-Start-Process -FilePath "cmd.exe" -ArgumentList "/c", "cd /d ""$ScriptDir"" && ""$PythonExe"" -m uvicorn backend.app:app --host 127.0.0.1 --port 8765 --reload" -WindowStyle Hidden
+Start-Process cmd.exe -ArgumentList "/k", "cd /d ""$ScriptDir"" && ""$PythonExe"" -m uvicorn backend.app:app --host 127.0.0.1 --port 8765 --reload"
 
 Write-Host "🎨 Starting Vite React frontend on http://127.0.0.1:5173..." -ForegroundColor Yellow
-$NpmCmd = if (Get-Command "npm.cmd" -ErrorAction SilentlyContinue) { "npm.cmd" } else { "npm" }
-Start-Process -FilePath "cmd.exe" -ArgumentList "/c", "cd /d ""$ScriptDir\frontend"" && ""$NpmCmd"" run dev -- --host 127.0.0.1" -WindowStyle Hidden
+Start-Process cmd.exe -ArgumentList "/k", "cd /d ""$ScriptDir\frontend"" && npm run dev -- --host 127.0.0.1"
 
 Write-Host ""
 Write-Host "✅ Remote Workspace is running!" -ForegroundColor Green
