@@ -34,6 +34,16 @@ async def list_remote_directory_effective(
         fallback_cmd = f"sh -c \"cd '{resolved_path}' 2>/dev/null && stat -c '%n|%s|%Y|%a|%F' * .[!.]* ..?* 2>/dev/null\""
         res = await conn.run(fallback_cmd, check=False)
 
+    # If every attempt failed outright (not just "directory is empty"), surface it
+    # instead of silently returning zero items, so callers can fall back to a
+    # plain SFTP listing rather than showing an empty file browser with no error.
+    if res.exit_status != 0:
+        probe_cmd = f"sudo -n -u {browse_as} sh -c \"cd '{resolved_path}' 2>/dev/null && echo OK\""
+        probe = await conn.run(probe_cmd, check=False)
+        if probe.exit_status != 0 or probe.stdout.strip() != "OK":
+            err_msg = (res.stderr or probe.stderr or res.stdout or "").strip() or f"exit code {res.exit_status}"
+            raise PermissionError(f"Failed to list '{resolved_path}' as '{browse_as}': {err_msg}")
+
     items: List[FileItem] = []
 
     # Include parent directory entry if not root
