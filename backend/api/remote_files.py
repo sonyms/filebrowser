@@ -27,10 +27,10 @@ async def _perform_remote_delete(session, path: str):
     res = await session.conn.run(f"rm -rf '{path}'", check=False)
     if res.exit_status != 0:
         root_cmd = f"sudo -n rm -rf '{path}'"
-        res = await session.conn.run(root_cmd, check=False)
+        res = await session.conn.run(root_cmd, check=False, term_type="xterm")
         if res.exit_status != 0 and session.profile.password:
             root_cmd = f"echo '{session.profile.password}' | sudo -S rm -rf '{path}'"
-            res = await session.conn.run(root_cmd, check=False)
+            res = await session.conn.run(root_cmd, check=False, term_type="xterm")
 
     if res.exit_status != 0:
         err_msg = res.stderr.strip() or res.stdout.strip() or f"exit code {res.exit_status}"
@@ -72,10 +72,10 @@ async def search_remote_files(connection_id: str = Query(...), path: str = Query
 
     if use_effective:
         cmd = f"sudo -n -u {browse_as} bash -c \"{find_expr}\" || {find_expr}"
-        res = await session.conn.run(cmd, check=False)
+        res = await session.conn.run(cmd, check=False, term_type="xterm")
         if res.exit_status != 0 and session.profile.password:
             su_cmd = f"printf '%s\\n%s\\n' '{session.profile.password}' '{find_expr}' | sudo -S su - '{browse_as}'"
-            res = await session.conn.run(su_cmd, check=False)
+            res = await session.conn.run(su_cmd, check=False, term_type="xterm")
     else:
         res = await session.conn.run(find_expr, check=False)
 
@@ -212,7 +212,7 @@ async def read_remote_file(connection_id: str = Query(...), path: str = Query(..
     browse_as = session.profile.browse_as
     try:
         if browse_as and browse_as != session.profile.username:
-            res = await session.conn.run(f"sudo -u '{browse_as}' cat '{path}'", check=False)
+            res = await session.conn.run(f"sudo -u '{browse_as}' cat '{path}'", check=False, term_type="xterm")
             if res.exit_status == 0:
                 return {"path": path, "content": res.stdout}
 
@@ -237,7 +237,7 @@ async def write_remote_file(req: RemoteWriteFileRequest):
     browse_as = session.profile.browse_as
     try:
         if browse_as and browse_as != session.profile.username:
-            proc = await session.conn.create_process(f"sudo -u '{browse_as}' tee '{req.path}' > /dev/null")
+            proc = await session.conn.create_process(f"sudo -u '{browse_as}' tee '{req.path}' > /dev/null", term_type="xterm")
             await proc.communicate(req.content)
             if proc.exit_status == 0:
                 return {"status": "success", "path": req.path}
