@@ -1,11 +1,15 @@
 import os
+import uuid
 from typing import List
 from pydantic import BaseModel
 from fastapi import APIRouter, HTTPException, Query
 from backend.models.dto import DirectoryListing, MkdirRequest, FileActionRequest
 from backend.core.connection_manager import connection_manager
 from backend.fs.sftp import list_remote_directory, mkdir_remote, rename_remote, delete_remote
-from backend.fs.effective_user import list_remote_directory_effective, mkdir_remote_effective, rename_remote_effective, delete_remote_effective
+from backend.fs.effective_user import (
+    list_remote_directory_effective, mkdir_remote_effective, rename_remote_effective,
+    delete_remote_effective, _run_as_browse_user,
+)
 from backend.core.editor_bridge import editor_bridge
 
 router = APIRouter(prefix="/api/remote", tags=["remote_files"])
@@ -73,15 +77,15 @@ async def search_remote_files(connection_id: str = Query(...), path: str = Query
     find_expr = f"find '{path}' -iname '{pattern}' -maxdepth 5 -printf '%y %p\\n' 2>/dev/null | head -n 200"
 
     if use_effective:
-        cmd = f"sudo -n su - {browse_as} -c \"{find_expr}\" || {find_expr}"
-        res = await session.conn.run(cmd, check=False, term_type="xterm")
-        if res.exit_status != 0 and session.profile.password:
-            su_cmd = f"echo '{session.profile.password}' | sudo -S su - {browse_as} -c \"{find_expr}\""
-            res = await session.conn.run(su_cmd, check=False, term_type="xterm")
+        find_out, find_exit, find_err = await _run_as_browse_user(session.conn, browse_as, find_expr, session.profile.password)
+        if find_err or find_exit != 0:
+            res = await session.conn.run(find_expr, check=False)
+            find_out = res.stdout or ""
     else:
         res = await session.conn.run(find_expr, check=False)
+        find_out = res.stdout or ""
 
-    lines = res.stdout.strip().split("\n") if res.stdout else []
+    lines = find_out.strip().split("\n") if find_out else []
     items = []
     for line in lines:
         line = line.strip()
@@ -214,14 +218,9 @@ async def read_remote_file(connection_id: str = Query(...), path: str = Query(..
     browse_as = session.profile.browse_as
     try:
         if browse_as and browse_as != session.profile.username:
-            res = await session.conn.run(f"sudo -n su - {browse_as} -c \"cat '{path}'\"", check=False, term_type="xterm")
-            if res.exit_status != 0 and session.profile.password:
-                res = await session.conn.run(
-                    f"echo '{session.profile.password}' | sudo -S su - {browse_as} -c \"cat '{path}'\"",
-                    check=False, term_type="xterm"
-                )
-            if res.exit_status == 0:
-                return {"path": path, "content": res.stdout}
+            content, exit_code, read_err = await _run_as_browse_user(session.conn, browse_as, f"cat '{path}'", session.profile.password)
+            if not read_err and exit_code == 0:
+                return {"path": path, "content": content}
 
         sftp = await session.get_sftp()
         async with sftp.open(path, "r") as f:
@@ -244,17 +243,10 @@ async def write_remote_file(req: RemoteWriteFileRequest):
     browse_as = session.profile.browse_as
     try:
         if browse_as and browse_as != session.profile.username:
-            proc = await session.conn.create_process(
-                f"sudo -n su - {browse_as} -c \"tee '{req.path}' > /dev/null\"", term_type="xterm"
-            )
-            await proc.communicate(req.content)
-            if proc.exit_status != 0 and session.profile.password:
-                proc = await session.conn.create_process(
-                    f"echo '{session.profile.password}' | sudo -S su - {browse_as} -c \"tee '{req.path}' > /dev/null\"",
-                    term_type="xterm"
-                )
-                await proc.communicate(req.content)
-            if proc.exit_status == 0:
+            delim = f"CDWS_EOF_{uuid.uuid4().hex}"
+            write_inner = f"tee '{req.path}' > /dev/null <<'{delim}'\n{req.content}\n{delim}"
+            _, exit_code, write_err = await _run_as_browse_user(session.conn, browse_as, write_inner, session.profile.password)
+            if not write_err and exit_code == 0:
                 return {"status": "success", "path": req.path}
 
         sftp = await session.get_sftp()

@@ -1,25 +1,50 @@
 import os
-import stat
+import uuid
 import asyncssh
-from typing import List, Optional
+from typing import List, Optional, Tuple
 from backend.models.dto import FileItem, DirectoryListing
 
-async def _run_sudo(conn: asyncssh.SSHClientConnection, cmd: str):
-    # Many sudoers configs set `Defaults requiretty`, so sudo fails (often
-    # silently, with -n) over a plain exec channel. Request a pty, same as
-    # an interactive SSH/terminal session gets, so sudo behaves the same way
-    # here as it does in a normal terminal.
-    return await conn.run(cmd, check=False, term_type="xterm")
+async def _run_as_browse_user(
+    conn: asyncssh.SSHClientConnection,
+    browse_as: str,
+    inner_cmd: str,
+    sudo_password: Optional[str] = None
+) -> Tuple[str, int, Optional[str]]:
+    """Run inner_cmd as browse_as.
 
-def _su(browse_as: str, inner_cmd: str) -> str:
-    # Some sudoers configs only grant NOPASSWD for `su - <user>` (the command
-    # people run interactively), not for arbitrary `sudo -u <user> ...`.
-    # Route through `su` the same way an interactive session does, so the
-    # permission actually matches what's configured.
-    return f"sudo -n su - {browse_as} -c \"{inner_cmd}\""
+    Some sudoers configs grant NOPASSWD only for the bare `su - <user>`
+    command (the one people type interactively), not for `sudo -u <user>
+    <cmd>` or `su - <user> -c <cmd>` — sudo matches the full invocation,
+    so adding arguments makes it a different, disallowed command. The only
+    way to run arbitrary commands under that kind of grant is to start the
+    permitted `su -` session and feed it commands over stdin, the same way
+    a person does when they type further commands after switching user.
 
-def _su_with_password(browse_as: str, inner_cmd: str, sudo_password: str) -> str:
-    return f"echo '{sudo_password}' | sudo -S su - {browse_as} -c \"{inner_cmd}\""
+    Returns (output, inner_exit_code, error). `error` is set when the
+    su/sudo invocation itself was rejected (no access to browse_as at
+    all); otherwise inner_exit_code is inner_cmd's own exit status.
+    """
+    start = f"__CDWS_START_{uuid.uuid4().hex}__"
+    end = f"__CDWS_END_{uuid.uuid4().hex}__"
+    script = f"echo {start}\n{inner_cmd}\necho {end}:$?\nexit\n"
+
+    res = await conn.run(f"sudo -n su - {browse_as}", check=False, input=script)
+    if start not in (res.stdout or "") and sudo_password:
+        res = await conn.run(f"sudo -S su - {browse_as}", check=False, input=f"{sudo_password}\n{script}")
+
+    out = res.stdout or ""
+    if start in out and end in out:
+        body = out.split(start, 1)[1]
+        body, _, tail = body.partition(end)
+        code_str = tail.lstrip(":").strip().split("\n", 1)[0].strip()
+        try:
+            inner_exit = int(code_str)
+        except ValueError:
+            inner_exit = 1
+        return body.strip("\n"), inner_exit, None
+
+    err = (res.stderr or res.stdout or "").strip() or f"exit code {res.exit_status}"
+    return "", 1, err
 
 async def list_remote_directory_effective(
     conn: asyncssh.SSHClientConnection,
@@ -31,34 +56,31 @@ async def list_remote_directory_effective(
 
     # 1. Resolve canonical path via cd & pwd
     pwd_inner = f"cd '{target_path}' 2>/dev/null && pwd || readlink -f '{target_path}'"
-    res = await _run_sudo(conn, _su(browse_as, pwd_inner))
-    if res.exit_status != 0 and sudo_password:
-        res = await _run_sudo(conn, _su_with_password(browse_as, pwd_inner, sudo_password))
+    pwd_out, pwd_exit, pwd_err = await _run_as_browse_user(conn, browse_as, pwd_inner, sudo_password)
+    if pwd_err:
+        raise PermissionError(f"Failed to switch to '{browse_as}': {pwd_err}")
 
-    resolved_path = res.stdout.strip().split("\n")[-1] if res.exit_status == 0 and res.stdout.strip() else target_path
+    resolved_path = pwd_out.strip().split("\n")[-1] if pwd_exit == 0 and pwd_out.strip() else target_path
 
     # 2. Stat entries inside resolved_path cleanly without globbing parent directory '..'
     stat_inner = f"cd '{resolved_path}' 2>/dev/null && stat -c '%n|%s|%Y|%a|%F' * .[!.]* ..?* 2>/dev/null"
-    res = await _run_sudo(conn, _su(browse_as, stat_inner))
-
-    if (res.exit_status != 0 or not res.stdout) and sudo_password:
-        res = await _run_sudo(conn, _su_with_password(browse_as, stat_inner, sudo_password))
+    stat_out, stat_exit, stat_err = await _run_as_browse_user(conn, browse_as, stat_inner, sudo_password)
 
     # 3. Fallback: if effective user stat returned empty, try stat as SSH login user
-    if not res.stdout:
+    if not stat_err and not stat_out:
         fallback_cmd = f"sh -c \"cd '{resolved_path}' 2>/dev/null && stat -c '%n|%s|%Y|%a|%F' * .[!.]* ..?* 2>/dev/null\""
         res = await conn.run(fallback_cmd, check=False)
+        stat_out = res.stdout or ""
 
     # If every attempt failed outright (not just "directory is empty"), surface it
     # instead of silently returning zero items, so callers can fall back to a
     # plain SFTP listing rather than showing an empty file browser with no error.
-    if res.exit_status != 0:
-        probe_inner = f"cd '{resolved_path}' 2>/dev/null && echo OK"
-        probe = await _run_sudo(conn, _su(browse_as, probe_inner))
-        if probe.exit_status != 0 and sudo_password:
-            probe = await _run_sudo(conn, _su_with_password(browse_as, probe_inner, sudo_password))
-        if probe.exit_status != 0 or probe.stdout.strip() != "OK":
-            err_msg = (res.stderr or probe.stderr or res.stdout or "").strip() or f"exit code {res.exit_status}"
+    if stat_err or (stat_exit != 0 and not stat_out):
+        probe_out, probe_exit, probe_err = await _run_as_browse_user(
+            conn, browse_as, f"cd '{resolved_path}' 2>/dev/null && echo OK", sudo_password
+        )
+        if probe_err or probe_exit != 0 or probe_out.strip() != "OK":
+            err_msg = stat_err or probe_err or (probe_out.strip() or f"exit code {probe_exit}")
             raise PermissionError(f"Failed to list '{resolved_path}' as '{browse_as}': {err_msg}")
 
     items: List[FileItem] = []
@@ -77,7 +99,7 @@ async def list_remote_directory_effective(
             writable=True
         ))
 
-    lines = res.stdout.strip().split("\n") if res.stdout else []
+    lines = stat_out.strip().split("\n") if stat_out else []
     for line in lines:
         if not line or "|" not in line:
             continue
@@ -118,58 +140,48 @@ async def list_remote_directory_effective(
     )
 
 async def mkdir_remote_effective(conn: asyncssh.SSHClientConnection, browse_as: str, path_str: str, sudo_password: Optional[str] = None):
-    inner = f"mkdir -p '{path_str}'"
-    res = await _run_sudo(conn, _su(browse_as, inner))
-    if res.exit_status != 0 and sudo_password:
-        res = await _run_sudo(conn, _su_with_password(browse_as, inner, sudo_password))
-    if res.exit_status != 0:
-        cmd = f"mkdir -p '{path_str}'"
-        res = await conn.run(cmd, check=False)
+    _, exit_code, err = await _run_as_browse_user(conn, browse_as, f"mkdir -p '{path_str}'", sudo_password)
+    if err or exit_code != 0:
+        await conn.run(f"mkdir -p '{path_str}'", check=False)
 
 async def rename_remote_effective(conn: asyncssh.SSHClientConnection, browse_as: str, old_path: str, new_path: str, sudo_password: Optional[str] = None):
     # Tier 1: browse_as mv
-    inner = f"mv '{old_path}' '{new_path}'"
-    res = await _run_sudo(conn, _su(browse_as, inner))
-    if res.exit_status != 0 and sudo_password:
-        res = await _run_sudo(conn, _su_with_password(browse_as, inner, sudo_password))
+    _, exit_code, err = await _run_as_browse_user(conn, browse_as, f"mv '{old_path}' '{new_path}'", sudo_password)
 
     # Tier 2: SSH login user mv
-    if res.exit_status != 0:
-        cmd = f"mv '{old_path}' '{new_path}'"
-        res = await conn.run(cmd, check=False)
+    if err or exit_code != 0:
+        res = await conn.run(f"mv '{old_path}' '{new_path}'", check=False)
+        exit_code, err = res.exit_status, None
 
     # Tier 3: root mv
-    if res.exit_status != 0:
+    if exit_code != 0:
         cmd = f"sudo -n mv '{old_path}' '{new_path}'"
-        res = await _run_sudo(conn, cmd)
+        res = await conn.run(cmd, check=False)
         if res.exit_status != 0 and sudo_password:
             cmd = f"echo '{sudo_password}' | sudo -S mv '{old_path}' '{new_path}'"
-            res = await _run_sudo(conn, cmd)
+            res = await conn.run(cmd, check=False)
+        exit_code, err = res.exit_status, res.stderr or res.stdout
 
-    if res.exit_status != 0:
-        err_msg = res.stderr.strip() or res.stdout.strip() or f"exit code {res.exit_status}"
-        raise PermissionError(f"Rename failed for '{old_path}' -> '{new_path}': {err_msg}")
+    if exit_code != 0:
+        raise PermissionError(f"Rename failed for '{old_path}' -> '{new_path}': {(err or '').strip() or f'exit code {exit_code}'}")
 
 async def delete_remote_effective(conn: asyncssh.SSHClientConnection, browse_as: str, path_str: str, sudo_password: Optional[str] = None):
     # Tier 1: browse_as rm -rf
-    inner = f"rm -rf '{path_str}'"
-    res = await _run_sudo(conn, _su(browse_as, inner))
-    if res.exit_status != 0 and sudo_password:
-        res = await _run_sudo(conn, _su_with_password(browse_as, inner, sudo_password))
+    _, exit_code, err = await _run_as_browse_user(conn, browse_as, f"rm -rf '{path_str}'", sudo_password)
 
     # Tier 2: SSH login user rm -rf
-    if res.exit_status != 0:
-        cmd = f"rm -rf '{path_str}'"
-        res = await conn.run(cmd, check=False)
+    if err or exit_code != 0:
+        res = await conn.run(f"rm -rf '{path_str}'", check=False)
+        exit_code, err = res.exit_status, None
 
     # Tier 3: root rm -rf
-    if res.exit_status != 0:
+    if exit_code != 0:
         cmd = f"sudo -n rm -rf '{path_str}'"
-        res = await _run_sudo(conn, cmd)
+        res = await conn.run(cmd, check=False)
         if res.exit_status != 0 and sudo_password:
             cmd = f"echo '{sudo_password}' | sudo -S rm -rf '{path_str}'"
-            res = await _run_sudo(conn, cmd)
+            res = await conn.run(cmd, check=False)
+        exit_code, err = res.exit_status, res.stderr or res.stdout
 
-    if res.exit_status != 0:
-        err_msg = res.stderr.strip() or res.stdout.strip() or f"exit code {res.exit_status}"
-        raise PermissionError(f"Delete failed for '{path_str}': {err_msg}")
+    if exit_code != 0:
+        raise PermissionError(f"Delete failed for '{path_str}': {(err or '').strip() or f'exit code {exit_code}'}")
