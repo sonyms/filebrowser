@@ -47,11 +47,11 @@ async def list_remote_directory(sftp: asyncssh.SFTPClient, path_str: str) -> Dir
         # Check item type
         mode_val = getattr(attrs, 'mode', 0) or getattr(attrs, 'permissions', 0) or 0
         is_dir = (
-            (hasattr(attrs, 'type') and attrs.type == asyncssh.sftp.FILE_TYPE_DIRECTORY) or
+            (hasattr(attrs, 'type') and attrs.type == asyncssh.sftp.FILEXFER_TYPE_DIRECTORY) or
             stat.S_ISDIR(mode_val)
         )
         is_link = (
-            (hasattr(attrs, 'type') and attrs.type == asyncssh.sftp.FILE_TYPE_SYMLINK) or
+            (hasattr(attrs, 'type') and attrs.type == asyncssh.sftp.FILEXFER_TYPE_SYMLINK) or
             stat.S_ISLNK(mode_val)
         )
         entry_type = "directory" if is_dir else ("symlink" if is_link else "file")
