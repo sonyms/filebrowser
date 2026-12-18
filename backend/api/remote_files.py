@@ -43,17 +43,19 @@ async def get_remote_directory(connection_id: str = Query(...), path: str = Quer
         raise HTTPException(status_code=400, detail="SSH Session not active")
     
     browse_as = session.profile.browse_as
+    effective_error: str | None = None
     if browse_as and browse_as != session.profile.username:
         try:
             return await list_remote_directory_effective(session.conn, browse_as, path, sudo_password=session.profile.password)
         except Exception as e:
-            pass
+            effective_error = str(e)
 
     try:
         sftp = await session.get_sftp()
         return await list_remote_directory(sftp, path)
     except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        detail = f"Browse as '{browse_as}' failed: {effective_error}; plain SFTP also failed: {str(e)}" if effective_error else str(e)
+        raise HTTPException(status_code=400, detail=detail)
 
 @router.get("/search", response_model=DirectoryListing)
 async def search_remote_files(connection_id: str = Query(...), path: str = Query(default="."), query: str = Query(...)):
@@ -71,10 +73,10 @@ async def search_remote_files(connection_id: str = Query(...), path: str = Query
     find_expr = f"find '{path}' -iname '{pattern}' -maxdepth 5 -printf '%y %p\\n' 2>/dev/null | head -n 200"
 
     if use_effective:
-        cmd = f"sudo -n -u {browse_as} bash -c \"{find_expr}\" || {find_expr}"
+        cmd = f"sudo -n su - {browse_as} -c \"{find_expr}\" || {find_expr}"
         res = await session.conn.run(cmd, check=False, term_type="xterm")
         if res.exit_status != 0 and session.profile.password:
-            su_cmd = f"printf '%s\\n%s\\n' '{session.profile.password}' '{find_expr}' | sudo -S su - '{browse_as}'"
+            su_cmd = f"echo '{session.profile.password}' | sudo -S su - {browse_as} -c \"{find_expr}\""
             res = await session.conn.run(su_cmd, check=False, term_type="xterm")
     else:
         res = await session.conn.run(find_expr, check=False)
@@ -212,7 +214,12 @@ async def read_remote_file(connection_id: str = Query(...), path: str = Query(..
     browse_as = session.profile.browse_as
     try:
         if browse_as and browse_as != session.profile.username:
-            res = await session.conn.run(f"sudo -u '{browse_as}' cat '{path}'", check=False, term_type="xterm")
+            res = await session.conn.run(f"sudo -n su - {browse_as} -c \"cat '{path}'\"", check=False, term_type="xterm")
+            if res.exit_status != 0 and session.profile.password:
+                res = await session.conn.run(
+                    f"echo '{session.profile.password}' | sudo -S su - {browse_as} -c \"cat '{path}'\"",
+                    check=False, term_type="xterm"
+                )
             if res.exit_status == 0:
                 return {"path": path, "content": res.stdout}
 
@@ -237,8 +244,16 @@ async def write_remote_file(req: RemoteWriteFileRequest):
     browse_as = session.profile.browse_as
     try:
         if browse_as and browse_as != session.profile.username:
-            proc = await session.conn.create_process(f"sudo -u '{browse_as}' tee '{req.path}' > /dev/null", term_type="xterm")
+            proc = await session.conn.create_process(
+                f"sudo -n su - {browse_as} -c \"tee '{req.path}' > /dev/null\"", term_type="xterm"
+            )
             await proc.communicate(req.content)
+            if proc.exit_status != 0 and session.profile.password:
+                proc = await session.conn.create_process(
+                    f"echo '{session.profile.password}' | sudo -S su - {browse_as} -c \"tee '{req.path}' > /dev/null\"",
+                    term_type="xterm"
+                )
+                await proc.communicate(req.content)
             if proc.exit_status == 0:
                 return {"status": "success", "path": req.path}
 
