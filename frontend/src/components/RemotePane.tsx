@@ -6,6 +6,7 @@ import { ContextMenu } from './ContextMenu';
 import { ConfirmModal } from './ConfirmModal';
 import { ProgressModal } from './ProgressModal';
 import { FileEditorModal } from './FileEditorModal';
+import { OpenChoiceMenu } from './OpenChoiceMenu';
 import { Server, RefreshCw, ArrowUp, FolderPlus, UserCheck, Search, Filter, Trash2, CheckSquare, Bookmark, Plus, X, Folder } from 'lucide-react';
 
 const STORAGE_REMOTE_PATH_KEY = 'remote_workspace_remote_path';
@@ -302,17 +303,28 @@ export const RemotePane: React.FC<RemotePaneProps> = ({
     fileName: '',
   });
 
-  const handleDoubleClick = async (item: FileItem) => {
+  const [openChoice, setOpenChoice] = useState<{ x: number; y: number; item: FileItem } | null>(null);
+
+  const openWithSystem = async (item: FileItem) => {
+    if (!connection) return;
+    try {
+      await api.openRemoteEdit(connection.id, item.path);
+    } catch (err: any) {
+      alert(`Failed to open remote file: ${err.message}`);
+    }
+  };
+
+  const openInAppEditor = (item: FileItem) => {
+    setEditorModal({ isOpen: true, filePath: item.path, fileName: item.name });
+  };
+
+  const handleDoubleClick = (item: FileItem, e: React.MouseEvent) => {
     if (item.type === 'directory' || item.name === '..') {
       setSelectedPaths(new Set());
       setLastClickedIndex(null);
       handleNavigate(item.path);
     } else if (item.type === 'file' && connection) {
-      try {
-        await api.openRemoteEdit(connection.id, item.path);
-      } catch (err: any) {
-        alert(`Failed to open remote file: ${err.message}`);
-      }
+      setOpenChoice({ x: e.clientX, y: e.clientY, item });
     }
   };
 
@@ -781,8 +793,8 @@ export const RemotePane: React.FC<RemotePaneProps> = ({
           selectedCount={selectedPaths.size}
           paneType="remote"
           onClose={() => setContextMenu(null)}
-          onOpen={() => contextMenu.item && handleDoubleClick(contextMenu.item)}
-          onEditFile={() => contextMenu?.item && setEditorModal({ isOpen: true, filePath: contextMenu.item.path, fileName: contextMenu.item.name })}
+          onOpen={() => contextMenu.item && openWithSystem(contextMenu.item)}
+          onEditFile={() => contextMenu?.item && openInAppEditor(contextMenu.item)}
           onRename={() => handleStartRename(contextMenu.item)}
           onDelete={() => handleDelete(contextMenu.item)}
           onMkdir={handleStartMkdir}
@@ -790,6 +802,18 @@ export const RemotePane: React.FC<RemotePaneProps> = ({
           onOpenTerminalHere={() => onOpenTerminalHere && onOpenTerminalHere(currentPath)}
           onCompareWithLocal={() => contextMenu.item && onCompareWithLocal && onCompareWithLocal(contextMenu.item)}
           onCompareVSCode={() => contextMenu.item && onCompareVSCodeWithLocal && onCompareVSCodeWithLocal(contextMenu.item)}
+        />
+      )}
+
+      {openChoice && (
+        <OpenChoiceMenu
+          x={openChoice.x}
+          y={openChoice.y}
+          fileName={openChoice.item.name}
+          paneType="remote"
+          onClose={() => setOpenChoice(null)}
+          onOpenSystem={() => openWithSystem(openChoice.item)}
+          onOpenInApp={() => openInAppEditor(openChoice.item)}
         />
       )}
 

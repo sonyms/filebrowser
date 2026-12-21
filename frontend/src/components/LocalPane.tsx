@@ -6,6 +6,7 @@ import { ContextMenu } from './ContextMenu';
 import { ConfirmModal } from './ConfirmModal';
 import { ProgressModal } from './ProgressModal';
 import { FileEditorModal } from './FileEditorModal';
+import { OpenChoiceMenu } from './OpenChoiceMenu';
 import { HardDrive, RefreshCw, ArrowUp, FolderPlus, Search, Filter, Trash2, CheckSquare, Bookmark, Plus, X, Folder } from 'lucide-react';
 
 const STORAGE_LOCAL_PATH_KEY = 'remote_workspace_local_path';
@@ -259,13 +260,23 @@ export const LocalPane: React.FC<LocalPaneProps> = ({
     fileName: '',
   });
 
-  const handleDoubleClick = (item: FileItem) => {
+  const [openChoice, setOpenChoice] = useState<{ x: number; y: number; item: FileItem } | null>(null);
+
+  const openWithSystem = (item: FileItem) => {
+    api.openLocalFile(item.path).catch((err) => alert(err.message));
+  };
+
+  const openInAppEditor = (item: FileItem) => {
+    setEditorModal({ isOpen: true, filePath: item.path, fileName: item.name });
+  };
+
+  const handleDoubleClick = (item: FileItem, e: React.MouseEvent) => {
     if (item.type === 'directory' || item.name === '..') {
       setSelectedPaths(new Set());
       setLastClickedIndex(null);
       handleNavigate(item.path);
     } else if (item.type === 'file') {
-      api.openLocalFile(item.path).catch((err) => alert(err.message));
+      setOpenChoice({ x: e.clientX, y: e.clientY, item });
     }
   };
 
@@ -714,14 +725,26 @@ export const LocalPane: React.FC<LocalPaneProps> = ({
           selectedCount={selectedPaths.size}
           paneType="local"
           onClose={() => setContextMenu(null)}
-          onOpen={() => contextMenu.item && handleDoubleClick(contextMenu.item)}
-          onEditFile={() => contextMenu?.item && setEditorModal({ isOpen: true, filePath: contextMenu.item.path, fileName: contextMenu.item.name })}
+          onOpen={() => contextMenu.item && openWithSystem(contextMenu.item)}
+          onEditFile={() => contextMenu?.item && openInAppEditor(contextMenu.item)}
           onRename={() => handleStartRename(contextMenu.item)}
           onDelete={() => handleDelete(contextMenu.item)}
           onMkdir={handleStartMkdir}
           onCopyPath={() => navigator.clipboard.writeText(contextMenu.item ? contextMenu.item.path : currentPath)}
           onCompareWithRemote={() => contextMenu.item && onCompareWithRemote && onCompareWithRemote(contextMenu.item)}
           onCompareVSCode={() => contextMenu.item && onCompareVSCodeWithRemote && onCompareVSCodeWithRemote(contextMenu.item)}
+        />
+      )}
+
+      {openChoice && (
+        <OpenChoiceMenu
+          x={openChoice.x}
+          y={openChoice.y}
+          fileName={openChoice.item.name}
+          paneType="local"
+          onClose={() => setOpenChoice(null)}
+          onOpenSystem={() => openWithSystem(openChoice.item)}
+          onOpenInApp={() => openInAppEditor(openChoice.item)}
         />
       )}
 

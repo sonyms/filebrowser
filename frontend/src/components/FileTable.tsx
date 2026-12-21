@@ -18,7 +18,7 @@ interface FileTableProps {
   onSubmitMkdir?: () => void;
   onCancelMkdir?: () => void;
   onSelect: (item: FileItem, e: React.MouseEvent) => void;
-  onDoubleClick: (item: FileItem) => void;
+  onDoubleClick: (item: FileItem, e: React.MouseEvent) => void;
   onContextMenu: (e: React.MouseEvent, item: FileItem) => void;
   onEmptyContextMenu?: (e: React.MouseEvent) => void;
   onDragStart: (e: React.DragEvent, item: FileItem) => void;
@@ -262,7 +262,7 @@ export const FileTable: React.FC<FileTableProps> = ({
                 onClick={(e) => onSelect(item, e)}
                 onDoubleClick={(e) => {
                   e.stopPropagation();
-                  if (!isEditing) onDoubleClick(item);
+                  if (!isEditing) onDoubleClick(item, e);
                 }}
                 onContextMenu={(e) => {
                   e.preventDefault();
