@@ -26,7 +26,10 @@ async def _run_as_browse_user(
     """
     start = f"__CDWS_START_{uuid.uuid4().hex}__"
     end = f"__CDWS_END_{uuid.uuid4().hex}__"
-    script = f"echo {start}\n{inner_cmd}\necho {end}:$?\nexit\n"
+    # Merge inner_cmd's own stderr into the captured body so a failure (e.g.
+    # "Permission denied" from a plain cp/mkdir) is visible to the caller
+    # instead of silently vanishing into the su session's stderr stream.
+    script = f"echo {start}\n( {inner_cmd} ) 2>&1\necho {end}:$?\nexit\n"
 
     res = await conn.run(f"sudo -n su - {browse_as}", check=False, input=script)
     if start not in (res.stdout or "") and sudo_password:

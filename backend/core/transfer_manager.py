@@ -222,10 +222,18 @@ class TransferManager:
 
                 # Multi-tier placement: sudo su - (as browse_as) -> SSH login user
                 if use_effective:
+                    # The staged file was just written over SFTP as the SSH login
+                    # user and may default to an owner-only mode, which browse_as
+                    # (a different uid) would then fail to even read from below.
+                    try:
+                        await sftp.chmod(tmp_remote_path, 0o644)
+                    except Exception:
+                        pass
+
                     # Tier 1: run as browse_as via the bare `su -` sudoers permits,
                     # driven over stdin (see _run_as_browse_user for why -c/-u forms
                     # of this command are rejected outright on restricted sudoers hosts)
-                    _, cp_exit, cp_err = await _run_as_browse_user(
+                    cp_body, cp_exit, cp_err = await _run_as_browse_user(
                         session.conn, browse_as, f"cp '{tmp_remote_path}' '{remote_dest_path}'", session.profile.password
                     )
                     res = None
@@ -240,7 +248,9 @@ class TransferManager:
                         pass
 
                     if res is not None and res.exit_status != 0:
-                        err_msg = res.stderr.strip() or res.stdout.strip() or cp_err or f"exit code {res.exit_status}"
+                        tier1_msg = cp_err or (cp_body.strip() if cp_exit != 0 else "")
+                        tier2_msg = res.stderr.strip() or res.stdout.strip() or f"exit code {res.exit_status}"
+                        err_msg = f"as '{browse_as}': {tier1_msg}; as login user: {tier2_msg}" if tier1_msg else tier2_msg
                         raise PermissionError(f"Upload placement failed for '{remote_dest_path}': {err_msg}")
                 else:
                     try:
