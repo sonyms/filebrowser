@@ -6,7 +6,7 @@ from typing import Dict, List, Optional, Callable, Tuple
 from backend.models.dto import TransferJob
 from backend.core.connection_manager import connection_manager
 from backend.fs.sftp import mkdir_remote
-from backend.fs.effective_user import mkdir_remote_effective, list_remote_directory_effective, delete_remote_effective
+from backend.fs.effective_user import mkdir_remote_effective, list_remote_directory_effective, delete_remote_effective, _run_as_browse_user
 from backend.fs.local import delete_local
 
 class TransferManager:
@@ -161,9 +161,10 @@ class TransferManager:
                     break
                 if remote_dir and remote_dir != ".":
                     if use_effective:
-                        mkdir_cmd = f"printf '%s\\n%s\\n' '{session.profile.password or ''}' 'mkdir -p \"{remote_dir}\"' | sudo -S su - '{browse_as}'"
-                        res = await session.conn.run(mkdir_cmd, check=False)
-                        if res.exit_status != 0:
+                        _, mkdir_exit, mkdir_err = await _run_as_browse_user(
+                            session.conn, browse_as, f"mkdir -p '{remote_dir}'", session.profile.password
+                        )
+                        if mkdir_err or mkdir_exit != 0:
                             mkdir_cmd = f"mkdir -p '{remote_dir}'"
                             res = await session.conn.run(mkdir_cmd, check=False)
                     else:
@@ -180,8 +181,9 @@ class TransferManager:
                 remote_dir = os.path.dirname(remote_dest_path)
                 if remote_dir and remote_dir != ".":
                     if use_effective:
-                        mkdir_cmd = f"printf '%s\\n%s\\n' '{session.profile.password or ''}' 'mkdir -p \"{remote_dir}\"' | sudo -S su - '{browse_as}'"
-                        await session.conn.run(mkdir_cmd, check=False)
+                        await _run_as_browse_user(
+                            session.conn, browse_as, f"mkdir -p '{remote_dir}'", session.profile.password
+                        )
                     else:
                         mkdir_cmd = f"mkdir -p '{remote_dir}'"
                         await session.conn.run(mkdir_cmd, check=False)
@@ -218,22 +220,17 @@ class TransferManager:
                         pass
                     break
 
-                # Multi-tier placement: sudo su - -> direct sudo -> SSH login user
+                # Multi-tier placement: sudo su - (as browse_as) -> SSH login user
                 if use_effective:
-                    # Tier 1: Elevated sudo su - (stdin piped, works on restricted sudoers hosts)
-                    su_cmd = f"printf '%s\\n%s\\n' '{session.profile.password or ''}' 'cp \"{tmp_remote_path}\" \"{remote_dest_path}\"' | sudo -S su - '{browse_as}'"
-                    res = await session.conn.run(su_cmd, check=False)
-
-                    # Tier 2: Direct sudo -u
-                    if res.exit_status != 0:
-                        cp_cmd = f"sudo -n -u {browse_as} cp '{tmp_remote_path}' '{remote_dest_path}'"
-                        res = await session.conn.run(cp_cmd, check=False)
-                        if res.exit_status != 0 and session.profile.password:
-                            cp_cmd = f"echo '{session.profile.password}' | sudo -S -u {browse_as} cp '{tmp_remote_path}' '{remote_dest_path}'"
-                            res = await session.conn.run(cp_cmd, check=False)
-
-                    # Tier 3: SSH login user / direct move
-                    if res.exit_status != 0:
+                    # Tier 1: run as browse_as via the bare `su -` sudoers permits,
+                    # driven over stdin (see _run_as_browse_user for why -c/-u forms
+                    # of this command are rejected outright on restricted sudoers hosts)
+                    _, cp_exit, cp_err = await _run_as_browse_user(
+                        session.conn, browse_as, f"cp '{tmp_remote_path}' '{remote_dest_path}'", session.profile.password
+                    )
+                    res = None
+                    if cp_err or cp_exit != 0:
+                        # Tier 2: SSH login user / direct move
                         mv_cmd = f"mv '{tmp_remote_path}' '{remote_dest_path}'"
                         res = await session.conn.run(mv_cmd, check=False)
 
@@ -242,8 +239,8 @@ class TransferManager:
                     except Exception:
                         pass
 
-                    if res.exit_status != 0:
-                        err_msg = res.stderr.strip() or res.stdout.strip() or f"exit code {res.exit_status}"
+                    if res is not None and res.exit_status != 0:
+                        err_msg = res.stderr.strip() or res.stdout.strip() or cp_err or f"exit code {res.exit_status}"
                         raise PermissionError(f"Upload placement failed for '{remote_dest_path}': {err_msg}")
                 else:
                     try:
@@ -412,24 +409,21 @@ class TransferManager:
                 remote_source_to_read = remote_file_path
 
                 if use_effective:
-                    # Tier 1: Elevated sudo su - (stdin piped, works on strict sudoers hosts)
-                    su_cmd = f"printf '%s\\n%s\\n' '{session.profile.password or ''}' 'cp \"{remote_file_path}\" \"{tmp_remote_stage}\" && chmod 644 \"{tmp_remote_stage}\"' | sudo -S su - '{browse_as}'"
-                    res = await session.conn.run(su_cmd, check=False)
+                    # Tier 1: run as browse_as via the bare `su -` sudoers permits
+                    _, cp_exit, cp_err = await _run_as_browse_user(
+                        session.conn, browse_as,
+                        f"cp '{remote_file_path}' '{tmp_remote_stage}' && chmod 644 '{tmp_remote_stage}'",
+                        session.profile.password
+                    )
+                    placed = not cp_err and cp_exit == 0
 
-                    # Tier 2: Direct sudo -u
-                    if res.exit_status != 0:
-                        cp_cmd = f"sudo -n -u {browse_as} cp '{remote_file_path}' '{tmp_remote_stage}' && sudo -n chmod 644 '{tmp_remote_stage}'"
-                        res = await session.conn.run(cp_cmd, check=False)
-                        if res.exit_status != 0 and session.profile.password:
-                            cp_cmd = f"echo '{session.profile.password}' | sudo -S -u {browse_as} cp '{remote_file_path}' '{tmp_remote_stage}' && echo '{session.profile.password}' | sudo -S chmod 644 '{tmp_remote_stage}'"
-                            res = await session.conn.run(cp_cmd, check=False)
-
-                    # Tier 3: SSH login user / direct copy
-                    if res.exit_status != 0:
+                    # Tier 2: SSH login user / direct copy
+                    if not placed:
                         cp_cmd = f"cp '{remote_file_path}' '{tmp_remote_stage}' && chmod 644 '{tmp_remote_stage}'"
                         res = await session.conn.run(cp_cmd, check=False)
+                        placed = res.exit_status == 0
 
-                    if res.exit_status == 0:
+                    if placed:
                         remote_source_to_read = tmp_remote_stage
 
                 # Download file via SFTP

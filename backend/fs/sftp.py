@@ -54,8 +54,24 @@ async def list_remote_directory(sftp: asyncssh.SFTPClient, path_str: str) -> Dir
             (hasattr(attrs, 'type') and attrs.type == asyncssh.sftp.FILEXFER_TYPE_SYMLINK) or
             stat.S_ISLNK(mode_val)
         )
-        entry_type = "directory" if is_dir else ("symlink" if is_link else "file")
-        
+
+        # A symlink's own attrs just describe the link, not its target, so a
+        # symlinked directory would otherwise be reported as type "symlink"
+        # and be neither openable as a folder nor as a file. Follow it once
+        # to see what it actually points at.
+        if is_link:
+            try:
+                target_attrs = await sftp.stat(full_path)
+                target_mode = getattr(target_attrs, 'permissions', 0) or 0
+                is_dir = (
+                    (hasattr(target_attrs, 'type') and target_attrs.type == asyncssh.sftp.FILEXFER_TYPE_DIRECTORY) or
+                    stat.S_ISDIR(target_mode)
+                )
+            except Exception:
+                pass  # broken symlink; leave is_dir as False
+
+        entry_type = "directory" if is_dir else "file"
+
         mode_str = oct((attrs.permissions or 0) & 0o777)
         
         owner = "unknown"
@@ -81,7 +97,8 @@ async def list_remote_directory(sftp: asyncssh.SFTPClient, path_str: str) -> Dir
             owner=owner,
             group=group,
             readable=True,
-            writable=True
+            writable=True,
+            is_symlink=is_link
         ))
 
     # Sort directories first, then files alphabetically

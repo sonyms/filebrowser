@@ -74,7 +74,7 @@ async def search_remote_files(connection_id: str = Query(...), path: str = Query
     browse_as = session.profile.browse_as
     use_effective = browse_as and browse_as != session.profile.username
 
-    find_expr = f"find '{path}' -iname '{pattern}' -maxdepth 5 -printf '%y %p\\n' 2>/dev/null | head -n 200"
+    find_expr = f"find '{path}' -iname '{pattern}' -maxdepth 5 -printf '%y %Y %p\\n' 2>/dev/null | head -n 200"
 
     if use_effective:
         find_out, find_exit, find_err = await _run_as_browse_user(session.conn, browse_as, find_expr, session.profile.password)
@@ -91,14 +91,16 @@ async def search_remote_files(connection_id: str = Query(...), path: str = Query
         line = line.strip()
         if not line:
             continue
-        parts = line.split(" ", 1)
-        if len(parts) == 2:
-            ftype_code, p = parts[0], parts[1]
+        parts = line.split(" ", 2)
+        if len(parts) == 3:
+            ftype_raw, ftype_resolved, p = parts[0], parts[1], parts[2]
         else:
-            ftype_code, p = "f", line
+            ftype_raw, ftype_resolved, p = "f", "f", line
 
         fname = os.path.basename(p)
-        item_type = "directory" if ftype_code == "d" else ("symlink" if ftype_code == "l" else "file")
+        is_symlink = ftype_raw == "l"
+        effective_ftype = ftype_resolved if is_symlink else ftype_raw
+        item_type = "directory" if effective_ftype == "d" else "file"
 
         items.append({
             "name": os.path.relpath(p, path) if p != path else fname,
@@ -108,7 +110,8 @@ async def search_remote_files(connection_id: str = Query(...), path: str = Query
             "mtime": 0,
             "mode": "0755" if item_type == "directory" else "0644",
             "readable": True,
-            "writable": True
+            "writable": True,
+            "is_symlink": is_symlink
         })
 
     return DirectoryListing(

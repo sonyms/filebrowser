@@ -62,13 +62,17 @@ async def list_remote_directory_effective(
 
     resolved_path = pwd_out.strip().split("\n")[-1] if pwd_exit == 0 and pwd_out.strip() else target_path
 
-    # 2. Stat entries inside resolved_path cleanly without globbing parent directory '..'
-    stat_inner = f"cd '{resolved_path}' 2>/dev/null && stat -c '%n|%s|%Y|%a|%F' * .[!.]* ..?* 2>/dev/null"
+    # 2. List entries inside resolved_path via `find`, which (unlike a stat glob)
+    # naturally includes dotfiles and reports both the raw type (%y, 'l' for a
+    # symlink) and the type after following a symlink (%Y, e.g. 'd' when the
+    # link points at a directory) in one pass, so symlinked files/folders can
+    # be told apart from their target type instead of always reading "symlink".
+    stat_inner = f"cd '{resolved_path}' 2>/dev/null && find . -mindepth 1 -maxdepth 1 -printf '%f|%s|%T@|%m|%y|%Y\\n' 2>/dev/null"
     stat_out, stat_exit, stat_err = await _run_as_browse_user(conn, browse_as, stat_inner, sudo_password)
 
-    # 3. Fallback: if effective user stat returned empty, try stat as SSH login user
+    # 3. Fallback: if effective user listing returned empty, try as SSH login user
     if not stat_err and not stat_out:
-        fallback_cmd = f"sh -c \"cd '{resolved_path}' 2>/dev/null && stat -c '%n|%s|%Y|%a|%F' * .[!.]* ..?* 2>/dev/null\""
+        fallback_cmd = f"sh -c \"cd '{resolved_path}' 2>/dev/null && find . -mindepth 1 -maxdepth 1 -printf '%f|%s|%T@|%m|%y|%Y\\n' 2>/dev/null\""
         res = await conn.run(fallback_cmd, check=False)
         stat_out = res.stdout or ""
 
@@ -104,19 +108,20 @@ async def list_remote_directory_effective(
         if not line or "|" not in line:
             continue
         parts = line.split("|")
-        if len(parts) < 5:
+        if len(parts) < 6:
             continue
 
-        rel_p, sz_str, mtime_str, mode_oct, ftype = parts[0], parts[1], parts[2], parts[3], parts[4]
+        rel_p, sz_str, mtime_str, mode_oct, ftype_raw, ftype_resolved = parts[0], parts[1], parts[2], parts[3], parts[4], parts[5]
         fname = os.path.basename(rel_p)
 
         if fname in (".", ".."):
             continue
 
         full_p = os.path.normpath(os.path.join(resolved_path, rel_p))
-        is_dir = "directory" in ftype.lower()
-        is_link = "symbolic link" in ftype.lower()
-        entry_type = "directory" if is_dir else ("symlink" if is_link else "file")
+        is_symlink = ftype_raw.strip() == "l"
+        effective_ftype = ftype_resolved.strip() if is_symlink else ftype_raw.strip()
+        is_dir = effective_ftype == "d"
+        entry_type = "directory" if is_dir else "file"
 
         items.append(FileItem(
             name=fname,
@@ -128,7 +133,8 @@ async def list_remote_directory_effective(
             owner=browse_as,
             group=browse_as,
             readable=True,
-            writable=True
+            writable=True,
+            is_symlink=is_symlink
         ))
 
     items.sort(key=lambda x: (0 if x.name == ".." else (1 if x.type == "directory" else 2), x.name.lower()))

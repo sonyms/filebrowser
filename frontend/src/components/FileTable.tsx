@@ -76,11 +76,15 @@ export const FileTable: React.FC<FileTableProps> = ({
     if (item.name === '..') {
       return <CornerLeftUp className="w-4 h-4 text-sky-400 shrink-0" />;
     }
+    // A symlink keeps the chain icon (and its usual color) regardless of
+    // whether it points at a folder or a file; item.type already reflects
+    // the target, so navigating/opening it works the same as a real one.
+    if (item.is_symlink) {
+      return <Link className="w-4 h-4 text-cyan-400 shrink-0" />;
+    }
     switch (item.type) {
       case 'directory':
         return <Folder className="w-4 h-4 text-amber-400 fill-amber-400/20 shrink-0" />;
-      case 'symlink':
-        return <Link className="w-4 h-4 text-cyan-400 shrink-0" />;
       default:
         return <FileText className="w-4 h-4 text-slate-400 shrink-0" />;
     }

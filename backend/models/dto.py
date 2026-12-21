@@ -33,6 +33,7 @@ class FileItem(BaseModel):
     group: str = "unknown"
     readable: bool = True
     writable: bool = True
+    is_symlink: bool = False
 
 class DirectoryListing(BaseModel):
     path: str

@@ -65,11 +65,14 @@ def list_local_directory(path_str: str) -> DirectoryListing:
         try:
             st = entry.lstat()
             is_symlink = entry.is_symlink()
-            is_dir = entry.is_dir() and not is_symlink
-            
-            entry_type = "directory" if is_dir else ("symlink" if is_symlink else "file")
+            # entry.is_dir() follows a symlink to see what it points at, so a
+            # symlinked folder is still reported as "directory" (and remains
+            # navigable) instead of always being typed "symlink".
+            is_dir = entry.is_dir()
+
+            entry_type = "directory" if is_dir else "file"
             mode_str = oct(st.st_mode & 0o777)
-            
+
             items.append(FileItem(
                 name=entry.name,
                 path=str(entry.resolve() if is_symlink and entry.exists() else entry),
@@ -81,6 +84,7 @@ def list_local_directory(path_str: str) -> DirectoryListing:
                 group=_resolve_group(getattr(st, 'st_gid', 0)),
                 readable=os.access(entry, os.R_OK),
                 writable=os.access(entry, os.W_OK),
+                is_symlink=is_symlink,
             ))
         except Exception:
             continue

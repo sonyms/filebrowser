@@ -11,6 +11,7 @@ export interface FileItem {
   group: string;
   readable: boolean;
   writable: boolean;
+  is_symlink?: boolean;
 }
 
 export interface DirectoryListing {
